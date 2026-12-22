@@ -3,10 +3,12 @@ import logging
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from . import HairDryerControl, HairDryerCoordinator, is_hair_dryer_entry
 from .const import DOMAIN
 from .models import LaifenData, DEVICE_REGISTRY, laifen_device_info
 
@@ -354,7 +356,41 @@ class LaifenLiftToWakeSwitch(CoordinatorEntity, SwitchEntity):
         self.async_on_remove(self.coordinator.async_add_listener(self.async_write_ha_state))
 
 
+class HairDryerSettingSwitch(HairDryerControl, SwitchEntity):
+    """Enable/disable hair dryer setting."""
+
+    def __init__(self, coordinator: HairDryerCoordinator, key: str, icon: str) -> None:
+        super().__init__(coordinator, key)
+        self._attr_icon = icon
+
+    @property
+    def is_on(self) -> bool | None:
+        value = self.coordinator.data.control_value(self.setting)
+        return value if self.available and isinstance(value, bool) else None
+
+    async def async_turn_on(self, **kwargs) -> None:
+        await self.coordinator.async_adjust(self.setting, True)
+
+    async def async_turn_off(self, **kwargs) -> None:
+        await self.coordinator.async_adjust(self.setting, False)
+
+
+class HairDryerReminderSwitch(HairDryerSettingSwitch):
+    """Configure maintenance reminder on the hair dryer."""
+
+    _attr_entity_category = EntityCategory.CONFIG
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities):
+    if is_hair_dryer_entry(entry):
+        dryer = entry.runtime_data
+        async_add_entities([
+            HairDryerSettingSwitch(dryer, "child_lock", "mdi:lock"),
+            HairDryerReminderSwitch(dryer, "filter_reminder", "mdi:air-filter"),
+            HairDryerReminderSwitch(dryer, "hydration_reminder", "mdi:water-alert"),
+        ])
+        return
+
     device_ids = entry.data.get("devices", [])
     entities   = []
 

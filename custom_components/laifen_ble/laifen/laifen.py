@@ -1,6 +1,14 @@
-import logging
+from __future__ import annotations
+
 import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
+from functools import reduce
+import logging
+from operator import xor
+import re
 import struct
+
 from bleak import BleakError, BleakClient, BleakScanner
 from bleak_retry_connector import establish_connection
 
@@ -1211,3 +1219,557 @@ class Laifen:
             "high_frequency": False,
             "reminder_30s":   False,
         }
+
+
+# Hair dryer protocol (Swift 4, FF01/FF02)
+
+_LENGTHS = {
+    0xC103: (54,),
+    0xC104: (22,),
+    0xC109: (2, 5, 6),
+    0xC603: (1,),
+    0xC604: (1,),
+    0xC607: (1,),
+    0xC608: (1,),
+    0xC60B: (1,),
+    0x8601: (2,),
+    0x8602: (2,),
+    0x8109: (2, 5, 6),
+    0x860A: (1,),
+}
+
+_FIRMWARE = re.compile(rb"V[0-9]{4}\.T[0-9]{2}\.B[0-9]{2}\.H[0-9]{2}\.D[0-9]{3}")
+
+
+@dataclass(frozen=True, slots=True)
+class HairDryerEvent:
+    code: str
+    sequence: int
+    payload: str
+    filter_interval: int | None = None
+    status_flags: tuple[int, ...] = ()
+    filter_reminder: bool | None = None
+    hydration_reminder: bool | None = None
+
+
+# Each pair is a physical selection followed by its configured level.
+# Cold has no intensity setting, even though the second byte is zero.
+TEMPERATURE_OPTIONS = {
+    "0000": "cold",
+    "0100": "warm_low",
+    "0101": "warm_medium",
+    "0102": "warm_high",
+    "0200": "hot_low",
+    "0201": "hot_medium",
+    "0202": "hot_high",
+}
+_TEMPERATURE_PAIRS = {option: pair for pair, option in TEMPERATURE_OPTIONS.items()}
+AIRSPEED_OPTIONS = ("low", "high")
+_AIRSPEEDS = {
+    f"{position:02x}{level:02x}": speed
+    for position in (1, 2)
+    for level, speed in enumerate(AIRSPEED_OPTIONS)
+}
+MODE_OPTIONS = ("normal", "child", "nourishing", "temperature_cycling")
+# The app repeats High and Medium. Keep its top-to-bottom picker order
+# without assuming equivalent manual settings or temperatures in degrees.
+HOT_OPTIONS = {
+    "high_1": 6, "medium_1": 5, "low": 4, "high_2": 3, "medium_2": 2,
+}
+COLD_OPTIONS = {"low": 1, "cold": 0}
+_HOT_NAMES = {code: name for name, code in HOT_OPTIONS.items()}
+_COLD_NAMES = {code: name for name, code in COLD_OPTIONS.items()}
+MIN_SECONDS = 2
+MAX_SECONDS = 10
+CYCLING_FIELDS = ("hot_temperature", "hot_duration", "cold_temperature", "cold_duration")
+FILTER_HOURS = (25, 30, 35, 40)
+REMINDER_COMMANDS = {
+    "filter_reminder": (0x0607, "C607"),
+    "filter_interval": (0x0608, "C608"),
+    "hydration_reminder": (0x060B, "C60B"),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class CyclingSettings:
+    """Four independent values shared by C103, 8109/C109 and 0603."""
+
+    hot_temperature: str
+    hot_duration: int
+    cold_temperature: str
+    cold_duration: int
+
+    @classmethod
+    def decode(cls, data: bytes) -> CyclingSettings | None:
+        if len(data) != 4:
+            return None
+        hot, hot_sec, cold, cold_sec = data
+        hot_name = _HOT_NAMES.get(hot)
+        cold_name = _COLD_NAMES.get(cold)
+        if (
+            hot_name is None or cold_name is None
+            or not MIN_SECONDS <= hot_sec <= MAX_SECONDS
+            or not MIN_SECONDS <= cold_sec <= MAX_SECONDS
+        ):
+            return None
+        return cls(hot_name, hot_sec, cold_name, cold_sec)
+
+    def payload(self) -> bytes:
+        return bytes((
+            3, HOT_OPTIONS[self.hot_temperature], self.hot_duration,
+            COLD_OPTIONS[self.cold_temperature], self.cold_duration,
+        ))
+
+    def changed(self, key: str, value: str | float) -> CyclingSettings:
+        if key in ("hot_duration", "cold_duration"):
+            # HA number entities pass floats, including for integer sliders.
+            if (
+                not isinstance(value, (int, float))
+                or not MIN_SECONDS <= value <= MAX_SECONDS
+                or value != int(value)
+            ):
+                raise ValueError("Cycling duration must be 2–10 whole seconds")
+            value = int(value)
+        else:
+            options = {"hot_temperature": HOT_OPTIONS, "cold_temperature": COLD_OPTIONS}
+            if key not in options or not isinstance(value, str) or value not in options[key]:
+                raise ValueError("Unknown Swift 4 cycling setting")
+        return replace(self, **{key: value})
+
+
+@dataclass(frozen=True, slots=True)
+class HairDryerState:
+    """Accumulate independent button changes within a BLE session."""
+
+    last_event: HairDryerEvent | None = None
+    running: bool | None = None
+    switch_position: int | None = None
+    airspeed: str | None = None
+    temperature_pair: str | None = None
+    mode: str | None = None
+    child_lock: bool | None = None
+    cycling: CyclingSettings | None = None
+    last_mode_payload: str | None = None
+    filter_interval: int | None = None
+    filter_reminder: bool | None = None
+    hydration_reminder: bool | None = None
+
+    @property
+    def temperature_code(self) -> int | None:
+        return int(self.temperature_pair[:2], 16) if self.temperature_pair else None
+
+    @property
+    def temperature_option(self) -> str | None:
+        return TEMPERATURE_OPTIONS.get(self.temperature_pair or "")
+
+    @property
+    def temperature(self) -> str | None:
+        """Last manual selection, independent of the automatic temperature cycle."""
+        option = self.temperature_option
+        return option.partition("_")[0] if option else None
+
+    @property
+    def temperature_intensity(self) -> str | None:
+        option = self.temperature_option
+        return option.partition("_")[2] if option and option != "cold" else None
+
+    @property
+    def can_adjust(self) -> bool:
+        return (
+            self.running is True
+            and self.mode == "normal"
+            and self.switch_position in (1, 2)
+            and self.airspeed in AIRSPEED_OPTIONS
+            and self.temperature_pair in TEMPERATURE_OPTIONS
+        )
+
+    def control_value(self, key: str) -> str | bool | int | None:
+        """Return maintenance settings and values applicable to the active profile."""
+        if not self.running or self.mode not in MODE_OPTIONS:
+            return None
+        if key in REMINDER_COMMANDS:
+            return getattr(self, key)
+        if key == "mode":
+            return self.mode
+        if key == "child_lock" and self.mode == "child":
+            return self.child_lock
+        if key in CYCLING_FIELDS and self.mode == "temperature_cycling" and self.cycling:
+            return getattr(self.cycling, key)
+        if self.can_adjust:
+            if key == "airspeed":
+                return self.airspeed
+            if key == "temperature":
+                return self.temperature_option
+        return None
+
+    def settings_payload(
+        self, *, airspeed: str | None = None, temperature: str | None = None
+    ) -> bytes:
+        """Change only the requested field in the active manual profile."""
+        if not self.can_adjust or self.switch_position is None:
+            raise ValueError("Swift 4 needs a complete, running manual profile")
+        speed = self.airspeed if airspeed is None else airspeed
+        option = self.temperature_option if temperature is None else temperature
+        pair = _TEMPERATURE_PAIRS.get(option or "")
+        if pair is None or speed is None or speed not in AIRSPEED_OPTIONS:
+            raise ValueError("Unknown Swift 4 speed or temperature")
+        return b"\x00" + bytes.fromhex(pair) + bytes(
+            (self.switch_position, AIRSPEED_OPTIONS.index(speed))
+        )
+
+    def _manual_settings(self, settings: str) -> HairDryerState:
+        """C103 and normal-mode exits carry the same five-byte settings."""
+        temperature = settings[2:6]
+        speed = settings[6:]
+        if (
+            settings[:2] != "00"
+            or temperature not in TEMPERATURE_OPTIONS
+            or speed not in _AIRSPEEDS
+        ):
+            return replace(self, mode=None)
+        return replace(
+            self, running=True, mode="normal", temperature_pair=temperature,
+            switch_position=int(speed[:2], 16), airspeed=_AIRSPEEDS[speed],
+        )
+
+    def _status(self, settings: str) -> HairDryerState:
+        """Decode the public settings at payload offsets 33–42."""
+        data = bytes.fromhex(settings)
+        if len(data) != 10 or data[0] >= len(MODE_OPTIONS):
+            return replace(self, mode=None, cycling=None, child_lock=None)
+        speed = data[3:5].hex()
+        if speed not in _AIRSPEEDS:
+            return replace(self, mode=None, switch_position=None, airspeed=None)
+        mode = MODE_OPTIONS[data[0]]
+        state = replace(
+            self,
+            child_lock=bool(data[9]) if data[9] in (0, 1) else None,
+            cycling=CyclingSettings.decode(data[5:9]),
+        )
+        if mode == "normal":
+            return state._manual_settings(settings[:10])
+        # The temperature bytes can vary with the cycling phase. Never
+        # replace a manual reading with one sampled during a styling mode.
+        return replace(
+            state, running=True, mode=mode, switch_position=data[3],
+            airspeed=_AIRSPEEDS[speed],
+        )
+
+    def _mode_event(self, payload: str) -> HairDryerState:
+        """Physical mode changes and app-directed mode replies share a layout."""
+        # Mode events omit the lock bit. Only a fresh C103 establishes it.
+        state = replace(self, last_mode_payload=payload, child_lock=None)
+        if len(payload) == 10 and payload.startswith("00"):
+            return state._manual_settings(payload)
+        if payload in ("0101", "0201"):
+            mode = MODE_OPTIONS[int(payload[:2], 16)]
+        elif len(payload) == 12 and payload.startswith("0301"):
+            mode = "temperature_cycling"
+            state = replace(state, cycling=CyclingSettings.decode(bytes.fromhex(payload[4:])))
+        else:
+            return replace(state, mode=None)
+        if state.running is False:
+            state = replace(state, switch_position=None, airspeed=None)
+        return replace(state, running=True, mode=mode)
+
+    def updated(self, event: HairDryerEvent) -> HairDryerState:
+        state = replace(self, last_event=event)
+        if event.code == "860A" and event.payload == "00":
+            return replace(
+                state, running=False, switch_position=0, airspeed="off",
+                temperature_pair=None, mode=None, cycling=None, child_lock=None,
+                filter_interval=None, filter_reminder=None, hydration_reminder=None,
+            )
+        if event.code == "C103":
+            return replace(
+                state,
+                filter_interval=event.filter_interval,
+                filter_reminder=event.filter_reminder,
+                hydration_reminder=event.hydration_reminder,
+            )._status(event.payload)
+        if event.code == "8601":
+            # The dryer also emits 8601 just before 8602 on a switch
+            # change in locked Child mode. Only a mode exit means Normal.
+            if state.mode in (None, "normal") and event.payload in TEMPERATURE_OPTIONS:
+                if state.running is False:
+                    state = replace(state, switch_position=None, airspeed=None)
+                return replace(state, temperature_pair=event.payload, running=True, mode="normal")
+        elif event.code == "8602":
+            speed = _AIRSPEEDS.get(event.payload)
+            if speed is not None:
+                return replace(
+                    state, switch_position=int(event.payload[:2], 16),
+                    airspeed=speed, running=True,
+                )
+        elif event.code in ("8109", "C109"):
+            return state._mode_event(event.payload)
+        return state
+
+    def new_session(self) -> HairDryerState:
+        """Keep the last event for diagnostics and clear per-session settings."""
+        return HairDryerState(last_event=self.last_event)
+
+    def disconnected(self) -> HairDryerState:
+        """A lost BLE link is only evidence of shutdown after 860A 00."""
+        return self if self.running is False else self.new_session()
+
+
+def _request(code: int, sequence: int, payload: bytes = b"") -> bytes:
+    body = bytes((0xAA, code >> 8, code & 0xFF, sequence, 0, len(payload))) + payload
+    return body + bytes([reduce(xor, body)])
+
+
+def status_request(sequence: int) -> bytes:
+    """Request the active settings after subscribing to FF02."""
+    return _request(0x4103, sequence)
+
+
+def firmware_request(sequence: int) -> bytes:
+    """Query the version displayed on the Swift 4 settings page."""
+    return _request(0x4104, sequence)
+
+
+def mode_request(sequence: int, mode: str) -> bytes:
+    return _request(0x0109, sequence, bytes([MODE_OPTIONS.index(mode)]))
+
+
+def lock_request(sequence: int, locked: bool) -> bytes:
+    if not isinstance(locked, bool):
+        raise ValueError("Expected a Child Lock on/off value")
+    return _request(0x0604, sequence, bytes([locked]))
+
+
+def reminder_request(
+    sequence: int, key: str, value: str | float | bool
+) -> tuple[bytes, str]:
+    """Encode one maintenance setting and identify its acknowledgement."""
+    if key not in REMINDER_COMMANDS:
+        raise ValueError("Unknown Swift 4 reminder setting")
+    command, reply = REMINDER_COMMANDS[key]
+    if key == "filter_interval":
+        if not isinstance(value, (int, float)) or value not in FILTER_HOURS:
+            raise ValueError("Expected a supported filter cleaning interval in hours")
+        # The picker shows hours, but the dryer stores big-endian minutes.
+        payload = (int(value) * 60).to_bytes(2, "big")
+    else:
+        if not isinstance(value, bool):
+            raise ValueError("Expected a reminder on/off value")
+        payload = bytes([value])
+    return _request(command, sequence, payload), reply
+
+
+def settings_request(sequence: int, settings: bytes) -> bytes:
+    """Both manual and cycling changes write the entire active profile."""
+    if len(settings) != 5 or settings[0] not in (0, 3):
+        raise ValueError("Expected a Swift 4 manual or cycling profile")
+    if settings[0] == 3 and CyclingSettings.decode(settings[1:]) is None:
+        raise ValueError("Invalid Swift 4 cycling settings")
+    return _request(0x0603, sequence, settings)
+
+
+def parse_notification(data: bytes | bytearray) -> HairDryerEvent | None:
+    """Validate 5A, code, sequence, 00, length, payload and trailing XOR."""
+    if len(data) < 7 or data[0] != 0x5A or data[4] != 0:
+        return None
+    code = int.from_bytes(data[1:3], "big")
+    size = data[5]
+    if size not in _LENGTHS.get(code, ()) or len(data) != size + 7:
+        return None
+    if reduce(xor, data) != 0:
+        return None
+    payload = data[6:-1]
+    if code == 0xC103:
+        # Each reminder has its own field, independent of the active mode.
+        # Preserve the ten-byte diagnostic payload and exclude identifiers.
+        hours, minutes = divmod(int.from_bytes(payload[47:49], "big"), 60)
+        return HairDryerEvent(
+            "C103", data[3], payload[33:43].hex(),
+            filter_interval=hours if not minutes and hours in FILTER_HOURS else None,
+            filter_reminder=bool(payload[46]) if payload[46] in (0, 1) else None,
+            hydration_reminder=bool(payload[51]) if payload[51] in (0, 1) else None,
+            status_flags=tuple(i for i in range(43, len(payload)) if payload[i] == 1),
+        )
+    if code == 0xC104 and not _FIRMWARE.fullmatch(payload):
+        return None
+    return HairDryerEvent(f"{code:04X}", data[3], payload.hex())
+
+
+# Hair dryer session (one per BLE connection)
+
+_REPLY_TIMEOUT = 3.0
+
+
+class HairDryerSession:
+    """Keep requests, their sequence numbers and replies local to one connection."""
+
+    def __init__(
+        self,
+        state: HairDryerState,
+        write: Callable[[bytes], Awaitable[None]],
+        publish: Callable[[HairDryerState], None],
+    ) -> None:
+        self.state = state.new_session()
+        self._write = write
+        self._publish = publish
+        self._lock = asyncio.Lock()
+        self._sequence = 0
+        self._expected: str | None = None
+        self._pending: asyncio.Future[HairDryerEvent | None] | None = None
+        self._confirmed = False
+        self._closed = False
+
+    @property
+    def can_adjust(self) -> bool:
+        return self.can_set("airspeed")
+
+    def can_set(self, key: str) -> bool:
+        return (
+            not self._closed
+            and self._confirmed
+            and self.state.control_value(key) is not None
+        )
+
+    def close(self) -> None:
+        """Ignore callbacks from the old client and unblock any pending request."""
+        self._closed = True
+        self._interrupt()
+
+    def _interrupt(self) -> None:
+        if self._pending and not self._pending.done():
+            self._pending.set_result(None)
+
+    def receive(self, data: bytes | bytearray) -> None:
+        if self._closed or (event := parse_notification(data)) is None:
+            return
+        # Only whitelisted replies reach here. C1xx and C6xx are replies
+        # to requests, while physical events arrive independently.
+        if event.code.startswith("C"):
+            if (
+                self._pending is None
+                or self._pending.done()
+                or event.code != self._expected
+                or event.sequence != self._sequence
+            ):
+                return
+            self._pending.set_result(event)
+            if event.code not in ("C103", "C109"):
+                # Version replies and acknowledgements carry no operating state.
+                return
+            if event.code == "C103":
+                self._confirmed = True
+        elif self._expected != "C104" or event.code == "860A":
+            # Button events supersede snapshots but cannot change firmware.
+            self._interrupt()
+        self.state = self.state.updated(event)
+        self._publish(self.state)
+
+    async def _exchange(
+        self, packet: bytes | None = None, expected: str = "C103"
+    ) -> HairDryerEvent | None:
+        """Match both the command and the sequence, even for an early reply."""
+        if self._closed or self.state.running is False:
+            return None
+        if packet is None:
+            packet = status_request(self._sequence)
+        self._expected = expected
+        self._pending = asyncio.get_running_loop().create_future()
+        try:
+            async with asyncio.timeout(_REPLY_TIMEOUT):
+                await self._write(packet)
+                return await self._pending
+        finally:
+            self._pending = None
+            self._expected = None
+            self._sequence = (self._sequence + 1) % 256
+
+    async def _read_status(self) -> bool:
+        """Allow one retry for a missed or superseded status reply."""
+        for attempt in range(2):
+            try:
+                if await self._exchange():
+                    return True
+            except TimeoutError:
+                if attempt:
+                    raise
+        return False
+
+    async def refresh(self) -> None:
+        async with self._lock:
+            await self._read_status()
+
+    async def read_firmware(self) -> str | None:
+        """Query once after startup, separately from control readbacks."""
+        async with self._lock:
+            if not self._confirmed:
+                return None
+            reply = await self._exchange(firmware_request(self._sequence), "C104")
+            return bytes.fromhex(reply.payload).decode("ascii") if reply else None
+
+    def _change_request(self, key: str, value: str | float | bool) -> tuple[bytes, str]:
+        """Build a request from the latest snapshot and pair it with its reply."""
+        if key == "mode" and isinstance(value, str) and value in MODE_OPTIONS:
+            return mode_request(self._sequence, value), "C109"
+        if key == "child_lock" and isinstance(value, bool):
+            return lock_request(self._sequence, value), "C604"
+        if key in REMINDER_COMMANDS:
+            return reminder_request(self._sequence, key, value)
+        if key in CYCLING_FIELDS and self.state.cycling is not None:
+            settings = self.state.cycling.changed(key, value).payload()
+        elif key in ("airspeed", "temperature") and isinstance(value, str):
+            settings = self.state.settings_payload(**{key: value})
+        else:
+            raise ValueError("Invalid Swift 4 setting")
+        return settings_request(self._sequence, settings), "C603"
+
+    async def adjust(self, **changes: str | float | bool) -> None:
+        """Serialize one user action, including its before and after snapshots."""
+        if len(changes) != 1:
+            raise ValueError("Change one Swift 4 setting at a time")
+        key, value = next(iter(changes.items()))
+        position = self.state.switch_position
+        mode = self.state.mode
+        async with self._lock:
+            if not self.can_set(key):
+                raise ValueError("Swift 4 setting unavailable in the current mode")
+            # A combined write also transmits the other settings. Read them
+            # first so a stale HA value cannot overwrite a physical change.
+            # A physical event during this check cancels the change.
+            snapshot = await self._exchange()
+            if (
+                snapshot is None
+                or self.state.last_event is not snapshot
+                or self.state.switch_position != position
+                or self.state.mode != mode
+                or not self.can_set(key)
+            ):
+                raise ValueError("Swift 4 settings changed or status unavailable")
+
+            packet, expected = self._change_request(key, value)
+            if value == self.state.control_value(key):
+                return
+            # Never retry a settings write. C109 reports the chosen mode,
+            # whereas C6xx acknowledgements carry a one-byte result.
+            ack = await self._exchange(packet, expected)
+            if ack is None:
+                raise ValueError("Swift 4 setting interrupted")
+            if expected != "C109" and ack.payload != "00":
+                raise ValueError("Swift 4 did not acknowledge the setting")
+            # Another notification can replace last_event before the BLE write
+            # returns. Require a matched reply and verify the actual mode via C103.
+            confirmed = await self._read_status()
+            if not confirmed or self.state.control_value(key) != value:
+                if expected == "C109":
+                    actual = self.state.mode if confirmed else None
+                    raise ValueError(
+                        f"Swift 4 did not confirm mode {value} "
+                        f"(C109={ack.payload}, C103={actual or 'unavailable'})"
+                    )
+                raise ValueError("Swift 4 did not confirm the new setting")
+            if expected == "C603":
+                # Verify the other fields of the combined write as well.
+                if key in CYCLING_FIELDS and self.state.cycling is not None:
+                    actual = self.state.cycling.payload()
+                else:
+                    actual = self.state.settings_payload()
+                if settings_request(ack.sequence, actual) != packet:
+                    raise ValueError("Swift 4 profile changed during the request")

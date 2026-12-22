@@ -1,7 +1,10 @@
 {
   "config": {
     "abort": {
-      "already_configured": "Device is already configured"
+      "already_configured": "Device is already configured",
+      "bluetooth_not_available": "No Bluetooth adapter capable of connecting is available.",
+      "no_matching_device_found": "No new Laifen device found. Wake the toothbrush or switch on the dryer and try again.",
+      "not_supported": "This device is not supported."
     },
     "error": {
       "cannot_connect": "Failed to connect",
@@ -13,6 +16,14 @@
         "data": {
           "mac": "MAC Address"
         }
+      },
+      "select_device": {
+        "data": {
+          "mac_address": "Device"
+        }
+      },
+      "confirm": {
+        "description": "Set up {name}?"
       }
     }
   },
@@ -64,6 +75,57 @@
           "Hard": "Hard",
           "Unknown": "Unknown"
         }
+      },
+      "swift4_firmware": {
+        "name": "Firmware version"
+      },
+      "swift4_last_event": {
+        "name": "Last BLE event"
+      },
+      "swift4_airspeed": {
+        "name": "Airspeed",
+        "state": {
+          "off": "Off",
+          "low": "Low",
+          "high": "High"
+        }
+      },
+      "swift4_temperature": {
+        "name": "Last manual temperature",
+        "state": {
+          "cold": "Cold",
+          "warm": "Warm",
+          "hot": "Hot"
+        }
+      },
+      "swift4_mode_message": {
+        "name": "Last mode message"
+      },
+      "swift4_mode": {
+        "name": "Operating mode",
+        "state": {
+          "normal": "Normal",
+          "child": "Child",
+          "nourishing": "Nourishing",
+          "temperature_cycling": "Temperature cycling"
+        }
+      },
+      "swift4_switch_position": {
+        "name": "Switch position",
+        "state": {
+          "1": "Position 1",
+          "2": "Position 2",
+          "off": "Off"
+        }
+      },
+      "swift4_temperature_intensity": {
+        "name": "Temperature intensity",
+        "state": {
+          "none": "Not applicable",
+          "low": "Low",
+          "medium": "Medium",
+          "high": "High"
+        }
       }
     },
     "binary_sensor": {
@@ -93,6 +155,9 @@
       },
       "over_pressure_active": {
         "name": "Pressing Too Hard"
+      },
+      "swift4_running": {
+        "name": "Running"
       }
     },
     "switch": {
@@ -122,6 +187,15 @@
       },
       "lift_to_wake": {
         "name": "Lift to Wake Reminder"
+      },
+      "swift4_set_child_lock": {
+        "name": "Child lock"
+      },
+      "swift4_set_filter_reminder": {
+        "name": "Filter cleaning reminder"
+      },
+      "swift4_set_hydration_reminder": {
+        "name": "Nourishing pod reminder"
       }
     },
     "select": {
@@ -141,6 +215,51 @@
           "Medium": "Medium",
           "Hard": "Hard"
         }
+      },
+      "swift4_set_airspeed": {
+        "name": "Set airspeed",
+        "state": {
+          "low": "Low",
+          "high": "High"
+        }
+      },
+      "swift4_set_temperature": {
+        "name": "Set temperature",
+        "state": {
+          "cold": "Cold",
+          "warm_low": "Warm Low",
+          "warm_medium": "Warm Medium",
+          "warm_high": "Warm High",
+          "hot_low": "Hot Low",
+          "hot_medium": "Hot Medium",
+          "hot_high": "Hot High"
+        }
+      },
+      "swift4_set_mode": {
+        "name": "Set operating mode",
+        "state": {
+          "normal": "Normal",
+          "child": "Child",
+          "nourishing": "Nourishing",
+          "temperature_cycling": "Temperature cycling"
+        }
+      },
+      "swift4_set_hot_temperature": {
+        "name": "Cycling hot temperature",
+        "state": {
+          "high_1": "High (first)",
+          "medium_1": "Medium (first)",
+          "low": "Low",
+          "high_2": "High (second)",
+          "medium_2": "Medium (second)"
+        }
+      },
+      "swift4_set_cold_temperature": {
+        "name": "Cycling cold temperature",
+        "state": {
+          "low": "Low",
+          "cold": "Cold"
+        }
       }
     },
     "number": {
@@ -155,6 +274,15 @@
       },
       "brushing_duration": {
         "name": "Brushing Duration Adjustment"
+      },
+      "swift4_set_hot_duration": {
+        "name": "Cycling hot duration"
+      },
+      "swift4_set_cold_duration": {
+        "name": "Cycling cold duration"
+      },
+      "swift4_set_filter_interval": {
+        "name": "Filter cleaning time"
       }
     }
   }

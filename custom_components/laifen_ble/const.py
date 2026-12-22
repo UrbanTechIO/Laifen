@@ -7,11 +7,19 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 
-@dataclass
+@dataclass(frozen=True, kw_only=True)
 class LaifenSensorEntityDescription(SensorEntityDescription):
     unique_id: str | None = None
 
 DOMAIN = "laifen_ble"
+CONF_DEVICE_TYPE = "device_type"
+CONF_MODEL = "model"
+DEVICE_TYPE_HAIR_DRYER = "hair_dryer"
+
+MODEL_SWIFT4 = "swift4"
+HAIR_DRYER_MODELS = {"LFHD04-SW-": MODEL_SWIFT4}
+HAIR_DRYER_MODEL_NAMES = {MODEL_SWIFT4: "Swift 4"}
+
 UPDATE_SECONDS = 1
 DEVICE_TIMEOUT = 15
 

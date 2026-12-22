@@ -3,10 +3,12 @@ import logging
 
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.helpers.restore_state import RestoreEntity
 
+from . import HairDryerControl, is_hair_dryer_entry
 from .const import (
     DOMAIN,
     STRENGTH_MIN, STRENGTH_MIN_HF, STRENGTH_MAX_NORMAL, STRENGTH_MAX_HF,
@@ -14,6 +16,7 @@ from .const import (
     SPEED_MIN,  SPEED_MAX,
 )
 from .models import LaifenData, DEVICE_REGISTRY, laifen_device_info
+from .laifen.laifen import FILTER_HOURS, MAX_SECONDS, MIN_SECONDS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -275,7 +278,50 @@ class LaifenBrushingDuration(CoordinatorEntity, RestoreEntity, NumberEntity):
         self.async_on_remove(self.coordinator.async_add_listener(self.async_write_ha_state))
 
 
+class HairDryerDuration(HairDryerControl, NumberEntity):
+    """Hair dryer time setting with a restricted range and step."""
+
+    _attr_mode = NumberMode.SLIDER
+
+    @property
+    def native_value(self) -> int | None:
+        value = self.coordinator.data.control_value(self.setting)
+        return value if self.available and isinstance(value, int) else None
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self.coordinator.async_adjust(self.setting, value)
+
+
+class HairDryerCyclingDuration(HairDryerDuration):
+    """Configured duration of one phase of temperature Cycling."""
+
+    _attr_icon = "mdi:timer-outline"
+    _attr_native_unit_of_measurement = UnitOfTime.SECONDS
+    _attr_native_min_value = MIN_SECONDS
+    _attr_native_max_value = MAX_SECONDS
+    _attr_native_step = 1
+
+
+class HairDryerFilterInterval(HairDryerDuration):
+    """Hair dryer interval between filter cleaning reminders in operating hours."""
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:air-filter"
+    _attr_native_unit_of_measurement = UnitOfTime.HOURS
+    _attr_native_min_value = FILTER_HOURS[0]
+    _attr_native_max_value = FILTER_HOURS[-1]
+    _attr_native_step = FILTER_HOURS[1] - FILTER_HOURS[0]
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities):
+    if is_hair_dryer_entry(entry):
+        async_add_entities([
+            HairDryerCyclingDuration(entry.runtime_data, "hot_duration"),
+            HairDryerCyclingDuration(entry.runtime_data, "cold_duration"),
+            HairDryerFilterInterval(entry.runtime_data, "filter_interval"),
+        ])
+        return
+
     device_ids = entry.data.get("devices", [])
     entities   = []
 

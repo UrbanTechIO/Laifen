@@ -6,6 +6,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from . import HairDryerEntity, is_hair_dryer_entry
 from .const import DOMAIN
 from .models import LaifenData, DEVICE_REGISTRY, laifen_device_info
 
@@ -155,7 +156,34 @@ class LaifenOverPressureActiveSensor(CoordinatorEntity, BinarySensorEntity):
         self.async_on_remove(self.coordinator.async_add_listener(self.async_write_ha_state))
 
 
+class HairDryerConnectionSensor(HairDryerEntity, BinarySensorEntity):
+    """Hair dryer BLE connectivity, independent of motor state."""
+
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+
+    @property
+    def is_on(self) -> bool:
+        return self.coordinator.connected
+
+
+class HairDryerRunningSensor(HairDryerEntity, BinarySensorEntity):
+    """Hair dryer running status, inferred from status or physical changes and requiring explicit shutdown."""
+
+    _attr_device_class = BinarySensorDeviceClass.RUNNING
+
+    @property
+    def is_on(self) -> bool | None:
+        return self.coordinator.data.running
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities):
+    if is_hair_dryer_entry(entry):
+        async_add_entities([
+            HairDryerConnectionSensor(entry.runtime_data, "connection"),
+            HairDryerRunningSensor(entry.runtime_data, "swift4_running"),
+        ])
+        return
+
     device_ids = entry.data.get("devices", [])
     entities   = []
 

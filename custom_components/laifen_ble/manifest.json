@@ -4,6 +4,9 @@
   "config_flow": true,
   "bluetooth": [
     {
+      "local_name": "LFHD04-SW-*"
+    },
+    {
       "service_uuid": "0000ff01-0000-1000-8000-00805f9b34fb"
     }
   ],
@@ -20,5 +23,5 @@
   ],
   "iot_class": "local_push",
 
-  "version": "3.0.5"
+  "version": "3.1.0"
 }

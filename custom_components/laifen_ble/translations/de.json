@@ -1,7 +1,10 @@
 {
   "config": {
     "abort": {
-      "already_configured": "Gerät ist bereits konfiguriert"
+      "already_configured": "Gerät ist bereits konfiguriert",
+      "bluetooth_not_available": "Kein Bluetooth-Adapter mit Verbindungsunterstützung verfügbar.",
+      "no_matching_device_found": "Kein neues Laifen-Gerät gefunden. Schalte das Gerät ein und versuche es erneut.",
+      "not_supported": "Dieses Gerät wird nicht unterstützt."
     },
     "error": {
       "cannot_connect": "Verbindung fehlgeschlagen",
@@ -13,6 +16,14 @@
         "data": {
           "mac": "MAC-Adresse"
         }
+      },
+      "select_device": {
+        "data": {
+          "mac_address": "Gerät"
+        }
+      },
+      "confirm": {
+        "description": "{name} einrichten?"
       }
     }
   },
@@ -64,6 +75,57 @@
           "Hard": "Stark",
           "Unknown": "Unbekannt"
         }
+      },
+      "swift4_firmware": {
+        "name": "Firmware-Version"
+      },
+      "swift4_last_event": {
+        "name": "Letztes BLE-Ereignis"
+      },
+      "swift4_airspeed": {
+        "name": "Gebläsestufe",
+        "state": {
+          "off": "Aus",
+          "low": "Niedrig",
+          "high": "Hoch"
+        }
+      },
+      "swift4_temperature": {
+        "name": "Letzte manuelle Temperaturstufe",
+        "state": {
+          "cold": "Kalt",
+          "warm": "Warm",
+          "hot": "Heiß"
+        }
+      },
+      "swift4_mode_message": {
+        "name": "Letzte Modusmeldung"
+      },
+      "swift4_mode": {
+        "name": "Betriebsmodus",
+        "state": {
+          "normal": "Normal",
+          "child": "Kindermodus",
+          "nourishing": "Pflege",
+          "temperature_cycling": "Warm-Kalt-Wechsel"
+        }
+      },
+      "swift4_switch_position": {
+        "name": "Schalterstellung",
+        "state": {
+          "1": "Position 1",
+          "2": "Position 2",
+          "off": "Aus"
+        }
+      },
+      "swift4_temperature_intensity": {
+        "name": "Temperaturintensität",
+        "state": {
+          "none": "Nicht zutreffend",
+          "low": "Niedrig",
+          "medium": "Mittel",
+          "high": "Hoch"
+        }
       }
     },
     "binary_sensor": {
@@ -93,6 +155,9 @@
       },
       "over_pressure_active": {
         "name": "Zu starker Druck"
+      },
+      "swift4_running": {
+        "name": "In Betrieb"
       }
     },
     "switch": {
@@ -122,6 +187,15 @@
       },
       "lift_to_wake": {
         "name": "Aufwecken beim Anheben"
+      },
+      "swift4_set_child_lock": {
+        "name": "Kindersicherung"
+      },
+      "swift4_set_filter_reminder": {
+        "name": "Erinnerung an die Filterreinigung"
+      },
+      "swift4_set_hydration_reminder": {
+        "name": "Erinnerung an die Pflegende Kapsel"
       }
     },
     "select": {
@@ -141,6 +215,51 @@
           "Medium": "Mittel",
           "Hard": "Stark"
         }
+      },
+      "swift4_set_airspeed": {
+        "name": "Gebläsestufe einstellen",
+        "state": {
+          "low": "Niedrig",
+          "high": "Hoch"
+        }
+      },
+      "swift4_set_temperature": {
+        "name": "Temperatur einstellen",
+        "state": {
+          "cold": "Kalt",
+          "warm_low": "Warm niedrig",
+          "warm_medium": "Warm mittel",
+          "warm_high": "Warm hoch",
+          "hot_low": "Heiß niedrig",
+          "hot_medium": "Heiß mittel",
+          "hot_high": "Heiß hoch"
+        }
+      },
+      "swift4_set_mode": {
+        "name": "Betriebsmodus einstellen",
+        "state": {
+          "normal": "Normal",
+          "child": "Kindermodus",
+          "nourishing": "Pflege",
+          "temperature_cycling": "Warm-Kalt-Wechsel"
+        }
+      },
+      "swift4_set_hot_temperature": {
+        "name": "Temperatur der Warmphase",
+        "state": {
+          "high_1": "Hoch (1)",
+          "medium_1": "Mittel (1)",
+          "low": "Niedrig",
+          "high_2": "Hoch (2)",
+          "medium_2": "Mittel (2)"
+        }
+      },
+      "swift4_set_cold_temperature": {
+        "name": "Temperatur der Kaltphase",
+        "state": {
+          "low": "Niedrig",
+          "cold": "Kalt"
+        }
       }
     },
     "number": {
@@ -155,6 +274,15 @@
       },
       "brushing_duration": {
         "name": "Putzdauer einstellen"
+      },
+      "swift4_set_hot_duration": {
+        "name": "Dauer der Warmphase"
+      },
+      "swift4_set_cold_duration": {
+        "name": "Dauer der Kaltphase"
+      },
+      "swift4_set_filter_interval": {
+        "name": "Intervall der Filterreinigung"
       }
     }
   }
