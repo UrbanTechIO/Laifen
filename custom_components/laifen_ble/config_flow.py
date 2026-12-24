@@ -67,7 +67,11 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return self.async_abort(reason="not_supported")
         if info.address.upper() in self._configured():
             return self.async_abort(reason="already_configured")
-        await self.async_set_unique_id(info.address)
+        # A pending discovery card must not block adding the device manually.
+        await self.async_set_unique_id(
+            info.address,
+            raise_on_progress=self.source == config_entries.SOURCE_BLUETOOTH,
+        )
         self._abort_if_unique_id_configured()
         self._title = title
         self._device_data: dict[str, Any] = {"devices": [info.address]}
