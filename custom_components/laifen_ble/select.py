@@ -6,9 +6,20 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, MODE_OPTIONS_BASE, MODE_OPTIONS_HF, OVER_PRESSURE_LEVEL_OPTIONS
+from . import HairDryerControl, HairDryerCoordinator, is_hair_dryer_entry
+from .const import (
+    DOMAIN, MODE_OPTIONS_BASE, MODE_OPTIONS_HF,
+    OVER_PRESSURE_LEVEL_OPTIONS,
+)
 from .models import LaifenData, DEVICE_REGISTRY, laifen_device_info
-from .laifen.laifen import build_v1_settings
+from .laifen.laifen import (
+    AIRSPEED_OPTIONS,
+    COLD_OPTIONS,
+    HOT_OPTIONS,
+    MODE_OPTIONS,
+    TEMPERATURE_OPTIONS,
+    build_v1_settings,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -204,7 +215,37 @@ class LaifenOverPressureLevelSelect(CoordinatorEntity, SelectEntity):
         self.async_on_remove(self.coordinator.async_add_listener(self.async_write_ha_state))
 
 
+class HairDryerSettingSelect(HairDryerControl, SelectEntity):
+    """Hair dryer manual settings, styling modes and cycling temperatures."""
+
+    def __init__(
+        self, coordinator: HairDryerCoordinator, key: str, options: list[str], icon: str
+    ) -> None:
+        super().__init__(coordinator, key)
+        self._attr_options = options
+        self._attr_icon = icon
+
+    @property
+    def current_option(self) -> str | None:
+        value = self.coordinator.data.control_value(self.setting)
+        return value if self.available and isinstance(value, str) else None
+
+    async def async_select_option(self, option: str) -> None:
+        await self.coordinator.async_adjust(self.setting, option)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities):
+    if is_hair_dryer_entry(entry):
+        dryer = entry.runtime_data
+        async_add_entities([
+            HairDryerSettingSelect(dryer, "airspeed", list(AIRSPEED_OPTIONS), "mdi:fan"),
+            HairDryerSettingSelect(dryer, "temperature", list(TEMPERATURE_OPTIONS.values()), "mdi:thermometer"),
+            HairDryerSettingSelect(dryer, "mode", list(MODE_OPTIONS), "mdi:hair-dryer"),
+            HairDryerSettingSelect(dryer, "hot_temperature", list(HOT_OPTIONS), "mdi:thermometer-high"),
+            HairDryerSettingSelect(dryer, "cold_temperature", list(COLD_OPTIONS), "mdi:thermometer-low"),
+        ])
+        return
+
     device_ids = entry.data.get("devices", [])
     entities   = []
 

@@ -2,7 +2,7 @@
 
 **Custom Integration for Laifen Devices in Home Assistant**
 
-This custom integration adds support for Laifen BLE toothbrushes — the **Laifen Wave** and the **Laifen Wave Pro** — in Home Assistant.
+This custom integration adds support for Laifen BLE toothbrushes and hairdryers — the **Laifen Wave**, the **Laifen Wave Pro** and the **Laifen Swift 4**— in Home Assistant.
 
 ## Features
 

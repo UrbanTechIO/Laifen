@@ -4,8 +4,9 @@ import asyncio
 import logging
 from datetime import timedelta
 
-from homeassistant.components.sensor import SensorEntity, SensorEntityDescription
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorEntityDescription
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.helpers.restore_state import RestoreEntity
@@ -13,7 +14,9 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
+from . import HairDryerEntity, is_hair_dryer_entry
 from .const import DOMAIN, SENSOR_TYPES
+from .laifen.laifen import CYCLING_FIELDS, MODE_OPTIONS
 from .models import LaifenData, DEVICE_REGISTRY, DEVICE_SIGNAL
 
 _LOGGER = logging.getLogger(__name__)
@@ -143,9 +146,156 @@ class LaifenSensor(CoordinatorEntity, RestoreEntity, SensorEntity):
         return self._last_valid_value or 0
 
 
+class HairDryerPositionSensor(HairDryerEntity, SensorEntity):
+    """Hair dryer physical switch position independent of the configured speed."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["off", "1", "2"]
+    _attr_icon = "mdi:toggle-switch"
+
+    @property
+    def native_value(self) -> str | None:
+        position = self.coordinator.data.switch_position
+        if position is None:
+            return None
+        return "off" if position == 0 else str(position)
+
+
+class HairDryerAirspeedSensor(HairDryerEntity, SensorEntity):
+    """Hair dryer airspeed selected for the active switch position."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["off", "low", "high"]
+    _attr_icon = "mdi:fan"
+
+    @property
+    def native_value(self) -> str | None:
+        return self.coordinator.data.airspeed
+
+
+class HairDryerTemperatureSensor(HairDryerEntity, SensorEntity):
+    """Hair dryer last manual temperature selection."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["cold", "warm", "hot"]
+    _attr_icon = "mdi:thermometer"
+
+    @property
+    def native_value(self) -> str | None:
+        return self.coordinator.data.temperature
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        state = self.coordinator.data
+        if state.temperature is None:
+            return {}
+        return {
+            "code": state.temperature_code,
+            "led_color": {"cold": "blue", "warm": "yellow", "hot": "red"}[state.temperature],
+        }
+
+
+class HairDryerTemperatureIntensitySensor(HairDryerEntity, SensorEntity):
+    """Hair dryer warm and hot have independent intensity settings."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["none", "low", "medium", "high"]
+    _attr_icon = "mdi:thermometer-lines"
+
+    @property
+    def native_value(self) -> str | None:
+        state = self.coordinator.data
+        return "none" if state.temperature == "cold" else state.temperature_intensity
+
+
+class HairDryerModeSensor(HairDryerEntity, SensorEntity):
+    """Operating mode reported by the hair dryer."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = list(MODE_OPTIONS)
+    _attr_icon = "mdi:hair-dryer"
+
+    @property
+    def native_value(self) -> str | None:
+        return self.coordinator.data.mode
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        state = self.coordinator.data
+        if state.mode == "child":
+            return {
+                "led_color": "yellow", "led_effect": "blinking",
+                "child_lock": state.child_lock,
+            }
+        if state.mode == "nourishing":
+            return {"led_color": "purple"}
+        if state.mode == "temperature_cycling" and state.cycling:
+            return {key: getattr(state.cycling, key) for key in CYCLING_FIELDS}
+        return {}
+
+
+class HairDryerDiagnosticSensor(HairDryerEntity, SensorEntity):
+    """Optional hair dryer diagnostics."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = False
+
+
+class HairDryerFirmwareSensor(HairDryerDiagnosticSensor):
+    """Last firmware version reported by hair dryer."""
+
+    _attr_icon = "mdi:chip"
+
+    @property
+    def native_value(self) -> str | None:
+        return self.coordinator.firmware_version
+
+
+class HairDryerModeMessageSensor(HairDryerDiagnosticSensor):
+    """Retain the latest special-mode message for debugging"""
+
+    _attr_icon = "mdi:gesture-tap-button"
+
+    @property
+    def native_value(self) -> str | None:
+        return self.coordinator.data.last_mode_payload
+
+
+class HairDryerLastEventSensor(HairDryerDiagnosticSensor):
+    """Report the latest verified event for debugging"""
+
+    _attr_icon = "mdi:bluetooth"
+
+    @property
+    def native_value(self) -> str | None:
+        event = self.coordinator.data.last_event
+        return event.code if event else None
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        event = self.coordinator.data.last_event
+        if event is None:
+            return {}
+        attributes = {"sequence": event.sequence, "payload_hex": event.payload}
+        if event.code == "C103":
+            attributes["status_flags"] = list(event.status_flags)
+        return attributes
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities):
+    if is_hair_dryer_entry(entry):
+        async_add_entities([
+            HairDryerPositionSensor(entry.runtime_data, "swift4_switch_position"),
+            HairDryerAirspeedSensor(entry.runtime_data, "swift4_airspeed"),
+            HairDryerTemperatureSensor(entry.runtime_data, "swift4_temperature"),
+            HairDryerTemperatureIntensitySensor(entry.runtime_data, "swift4_temperature_intensity"),
+            HairDryerModeSensor(entry.runtime_data, "swift4_mode"),
+            HairDryerFirmwareSensor(entry.runtime_data, "swift4_firmware"),
+            HairDryerModeMessageSensor(entry.runtime_data, "swift4_mode_message"),
+            HairDryerLastEventSensor(entry.runtime_data, "swift4_last_event"),
+        ])
+        return
+
     device_ids = entry.data.get("devices", [])
     entities = []
 
